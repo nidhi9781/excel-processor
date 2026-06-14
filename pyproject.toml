@@ -1,0 +1,427 @@
+# Excel Parser — Developer Guide
+
+## What this project does
+
+Reads Excel files of any format, classifies their document type (bank statement, stock portfolio, invoice), extracts all cell data including formulas and merge ranges, validates that the extraction is accurate, and outputs a verified Excel file alongside structured JSON logs.
+
+---
+
+## Folder Structure
+
+```
+excel-parser/
+│
+├── pipeline/                    Core processing modules (import these, do not run directly)
+│   ├── loader.py                Stage 1 — reads Excel with OpenPyXL (values + formulas)
+│   ├── analyzer.py              Stage 2 — Pandas-based structure detection + routing
+│   ├── classifier.py            Classifies document type before Stage 1 runs
+│   ├── validator.py             Compares source data against output for discrepancies
+│   ├── excel_writer.py          Shared XLSX generation used by all scripts
+│   └── rules/                   Rule definitions for document type classification
+│       ├── base.py              DocumentTypeRule dataclass
+│       ├── bank_statement.py    Rules for bank statement detection
+│       ├── stock.py             Rules for stock/portfolio detection
+│       └── invoice.py           Rules for invoice/bill detection
+│
+├── utils/
+│   └── file_utils.py            Shared folder scanning and path helpers
+│
+├── scripts/                     CLI entry points — run these
+│   ├── classify_excel.py        Classify file type → route to correct parser
+│   ├── verify_extraction.py     Run Stage 1 + generate verified XLSX
+│   ├── run_validator.py         Standalone validator (JSON log vs original Excel)
+│   ├── create_dataframe.py      Build pandas DataFrame from detected table
+│   └── export_table.py          Export all sheets to a clean Excel file
+│
+├── tests/                       Debug individual files
+│   ├── test_stage1.py           Run and display Stage 1 output for one file
+│   └── test_stage2.py           Run and display Stage 2 output for one file
+│
+├── input/                       Drop Excel files here
+├── output/                      All results written here
+├── .python-version              Pins Python 3.11 for uv
+└── requirements.txt             All dependencies
+```
+
+---
+
+## Prerequisites
+
+- Python 3.11 (managed by uv)
+- uv package manager
+
+---
+
+## Setup
+
+### 1. Install uv
+
+**Windows (PowerShell):**
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+```
+
+**macOS / Linux:**
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+Close and reopen your terminal after installation, then verify:
+```powershell
+uv --version
+```
+
+If `uv` is not recognised after restarting, install via pip instead:
+```powershell
+pip install uv
+```
+
+### 2. Create virtual environment
+
+Run from the `excel-parser/` root:
+```powershell
+cd excel-parser
+uv venv
+```
+
+uv reads `.python-version` and automatically uses Python 3.11.
+
+### 3. Activate the environment
+
+**Windows:**
+```powershell
+.venv\Scripts\activate
+```
+
+**macOS / Linux:**
+```bash
+source .venv/bin/activate
+```
+
+You should see `(.venv)` at the start of your prompt.
+
+### 4. Install dependencies
+
+```powershell
+uv pip install -r requirements.txt
+```
+
+### 5. Create the `__init__.py` files
+
+Python requires these to treat folders as importable packages:
+```powershell
+New-Item pipeline\__init__.py -ItemType File
+New-Item pipeline\rules\__init__.py -ItemType File
+New-Item utils\__init__.py -ItemType File
+```
+
+> These files must exist but can remain empty.
+
+---
+
+## How to Run
+
+All commands are run from the **`excel-parser/` root folder** with the virtual environment active.
+
+---
+
+### Classify + Parse (recommended starting point)
+
+Detects the document type, then automatically runs the correct parser.
+
+```powershell
+python scripts\classify_excel.py input\your_file.xlsx
+```
+
+**What it does:**
+1. Peeks at sheet names, column headers, and keywords (lightweight — no full read)
+2. Scores against bank statement, stock, and invoice rules
+3. Prints classification result with confidence and evidence
+4. Routes to the correct parser and generates all output files
+
+**Options:**
+```powershell
+# Specify a different output folder
+python scripts\classify_excel.py input\your_file.xlsx --output-dir C:\results
+
+# Classify only — skip the parser
+python scripts\classify_excel.py input\your_file.xlsx --dry-run
+```
+
+**Output files written to `output/`:**
+
+| File | Contents |
+|---|---|
+| `*_classification.json` | Document type, confidence, score, evidence |
+| `*_stage1_log.json` | Full Stage 1 dict — every cell, every field |
+| `*_stage1_verify.xlsx` | Verified Excel with merges, formulas, formatting |
+| `*_validation_log.json` | Pass/fail per sheet + discrepancy details |
+
+---
+
+### Verify Extraction Only
+
+Runs Stage 1 and generates the verified XLSX without classifying first.
+
+```powershell
+python scripts\verify_extraction.py input\your_file.xlsx
+```
+
+**Output files:**
+
+| File | Contents |
+|---|---|
+| `*_stage1_log.json` | Stage 1 raw output — written first |
+| `*_stage1_verify.xlsx` | XLSX with merges applied, formulas as real Excel formulas |
+| `*_validation_log.json` | Which sheets passed/failed validation |
+
+---
+
+### Standalone Validator
+
+Compares a previously generated Stage 1 JSON log against the original Excel file.
+Run this independently at any time to re-validate without re-running the full pipeline.
+
+```powershell
+python scripts\run_validator.py output\your_file_stage1_log.json input\your_file.xlsx
+```
+
+**What it checks per sheet:**
+- Cell values match between JSON and fresh Excel read
+- Formula strings match
+- Merge ranges match
+
+**Output:**
+```
+output/your_file_validation_report.json
+```
+
+---
+
+### Create DataFrame
+
+Detects the data table, skips the header block, and builds a pandas DataFrame.
+Also displays metadata (account number, name, date range, etc.) from above the table.
+
+```powershell
+# Auto-detect table position using Stage 2
+python scripts\create_dataframe.py
+
+# Override if auto-detection gets the header row wrong
+python scripts\create_dataframe.py --input-dir input --output-dir output --header-row 13
+
+# Save DataFrame as CSV
+python scripts\create_dataframe.py --save-csv
+```
+
+> All Excel files in `input/` are processed. Results go to `output/`.
+
+---
+
+### Export All Sheets
+
+Exports all sheets from all Excel files in `input/` to clean verification Excel files in `output/`.
+
+```powershell
+python scripts\export_table.py
+
+# Specify custom folders
+python scripts\export_table.py --input-dir input --output-dir output
+```
+
+---
+
+### Test Individual Files (debugging)
+
+Run Stage 1 or Stage 2 on a single file and view the full output in the terminal.
+
+```powershell
+# Stage 1 — shows full cell grid with formulas
+python tests\test_stage1.py input\your_file.xlsx
+
+# Stage 2 — shows routing decision, structural hints, LLM payload
+python tests\test_stage2.py input\your_file.xlsx
+```
+
+---
+
+## Pipeline Explained
+
+```
+your_file.xlsx
+      │
+      ▼
+classifier.py          ← lightweight peek: sheet names + first 30 rows
+      │                   scores: bank statement / stock / invoice / unknown
+      │
+      ▼
+loader.py  (Stage 1)   ← full read via OpenPyXL
+      │                   dual load: data_only=True (values) + data_only=False (formulas)
+      │                   output: dict with every cell's value, formula, merge, formatting
+      │
+      ▼
+analyzer.py (Stage 2)  ← Pandas-based structure analysis
+      │                   detects: header block, column header row, data table, totals
+      │                   routes to: heuristics | llm_direct | llm_fallback
+      │
+      ▼
+excel_writer.py        ← writes verified XLSX from Stage 1 dict
+      │                   applies merges, stores formula strings as real Excel formulas
+      │                   validates each sheet before saving
+      │
+      ▼
+validator.py           ← compares source vs output: values + formulas + merges
+      │                   discards failed sheets, logs all discrepancies
+      │
+      ▼
+output/ folder
+  ├── *_stage1_log.json        (Stage 1 raw data)
+  ├── *_stage1_verify.xlsx     (verified Excel)
+  └── *_validation_log.json    (pass/fail report)
+```
+
+---
+
+## Validating the Output
+
+### Step 1 — Visual check
+
+Open `*_stage1_verify.xlsx` alongside your original file:
+- Cell values should match exactly
+- Merged cells should look identical
+- Formula cells show the actual formula string (e.g. `=SUM(B13:B29)`)
+
+### Step 2 — Read the validation log
+
+Open `output/*_validation_log.json`:
+
+```json
+{
+  "sheets_passed": ["Sheet1", "Sheet2"],
+  "sheets_discarded": [],
+  "discarded_sheets": []
+}
+```
+
+If a sheet is discarded, the `discarded_sheets` array shows exactly what diverged:
+
+```json
+{
+  "discarded_sheets": [{
+    "sheet_name": "Sheet1",
+    "discrepancies": [
+      {
+        "type": "value_mismatch",
+        "coordinate": "G13",
+        "expected": "1234.56",
+        "actual": "1234.0"
+      },
+      {
+        "type": "merge_missing",
+        "expected": "B2:I2",
+        "actual": "(not applied)"
+      }
+    ]
+  }]
+}
+```
+
+### Step 3 — Run the standalone validator
+
+Re-validate at any time without re-running the full pipeline:
+
+```powershell
+python scripts\run_validator.py output\your_file_stage1_log.json input\your_file.xlsx
+```
+
+This re-reads the original Excel freshly and compares it cell-by-cell against the JSON log.
+
+---
+
+## Adding a New Document Type
+
+To add support for a new Excel category (e.g. payroll, expenses):
+
+**1. Create the rule file** — `pipeline/rules/payroll.py`:
+```python
+from pipeline.rules.base import DocumentTypeRule
+
+PAYROLL_RULE = DocumentTypeRule(
+    document_type="payroll",
+    display_name="Payroll",
+    sheet_name_keywords=["payroll", "salary", "payslip"],
+    column_header_patterns=[
+        ["employee", "salary", "deductions", "net pay"],
+    ],
+    text_keywords=["pf", "esi", "gross salary", "net salary", "employee id"],
+)
+```
+
+**2. Register it** — add to `pipeline/rules/__init__.py`:
+```python
+from pipeline.rules.payroll import PAYROLL_RULE
+
+REGISTERED_RULES = [
+    BANK_STATEMENT_RULE,
+    STOCK_RULE,
+    INVOICE_RULE,
+    PAYROLL_RULE,    # ← add here
+]
+```
+
+**3. Add the parser** — in `scripts/classify_excel.py`, add to `PARSER_REGISTRY`:
+```python
+PARSER_REGISTRY = {
+    "bank_statement": _parse_bank_statement,
+    "stock":          _parse_stock,
+    "invoice":        _parse_invoice,
+    "payroll":        _parse_payroll,    # ← add here
+}
+```
+
+**4. Implement the parser function** — in `scripts/classify_excel.py`:
+```python
+def _parse_payroll(file_path: Path, output_dir: Path) -> None:
+    # Your parser logic here
+    pass
+```
+
+---
+
+## Troubleshooting
+
+**`uv` not recognised after install**
+Close and reopen your terminal. If still not found, run `pip install uv` instead.
+
+**`ModuleNotFoundError: No module named 'pipeline'`**
+Make sure you are running from the `excel-parser/` root, not from inside `scripts/` or `pipeline/`.
+
+**`__init__.py` missing error**
+Run:
+```powershell
+New-Item pipeline\__init__.py -ItemType File
+New-Item pipeline\rules\__init__.py -ItemType File
+New-Item utils\__init__.py -ItemType File
+```
+
+**Formula cells show `None` in the verified XLSX**
+This happens only with programmatically created Excel files that have no cached formula values. Real-world Excel files (bank exports, etc.) always have cached values and will work correctly.
+
+**Classification returns `unknown`**
+The file does not match any registered rule with enough confidence. Either:
+- Use `--dry-run` to see the score breakdown and add missing keywords to the matching rule file
+- Use `verify_extraction.py` directly to bypass classification
+
+**Sheet discarded during validation**
+Check `output/*_validation_log.json` for the exact discrepancy. Common causes:
+- Float precision mismatch (e.g. `1234.56` vs `1234.5600000001`) — adjust `NUMERIC_TOLERANCE` in `pipeline/validator.py`
+- Merge not applied — the merge range string from Stage 1 may be malformed
+
+---
+
+## Notes
+
+- **Macros (VBA)** are not captured. OpenPyXL cannot read VBA code. Only formula strings (`=SUM`, `=IF`, etc.) are supported.
+- **Theme/indexed fill colours** are not restored — only RGB fills captured by Stage 1 are written to the output.
+- **Borders, row heights, conditional formatting** are not captured by Stage 1 and will not appear in the verified XLSX.
+- The verified XLSX is for **data verification only**, not as a replacement for the original file.

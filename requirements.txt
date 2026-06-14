@@ -1,0 +1,8 @@
+# Stage 1 — OpenPyXL Loader
+openpyxl>=3.1.0
+
+# Stage 2 — Pandas Analyzer (install now, use later)
+pandas>=2.0.0
+
+# Stage 3 — LLM (Claude) (install now, use later)
+anthropic>=0.40.0
